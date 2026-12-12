@@ -41,7 +41,13 @@ GFS_ROOT = 'https://noaa-gfs-bdp-pds.s3.amazonaws.com'
 NOMADS = 'https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p25.pl'
 SOURCES = {
     'gfs': {'provider': 'NOAA/NCEP', 'dataset': 'GFS 0.25° pgrb2', 'attribution': 'Source: NOAA/NCEP Global Forecast System (GFS).', 'documentation': 'https://www.nco.ncep.noaa.gov/pmb/products/gfs/nomads/'},
-    'ecmwf': {'provider': 'ECMWF', 'dataset': 'Deterministic IFS Open Data 0.25° (oper/fc)', 'attribution': 'Source: ECMWF IFS Open Data (CC BY 4.0). Modified by extracting selected grid points, converting units and rounding in JSON.', 'license': 'https://creativecommons.org/licenses/by/4.0/', 'documentation': 'https://www.ecmwf.int/en/forecasts/datasets/open-data'},
+    'ecmwf': {'provider': 'ECMWF', 'dataset': 'Deterministic IFS Open Data 0.25° (oper/fc)',
+              'attribution': 'This service is based on data and products of the European Centre for Medium-Range Weather Forecasts (ECMWF).',
+              'homepage': 'https://www.ecmwf.int/', 'license': 'https://creativecommons.org/licenses/by/4.0/',
+              'license_statement': 'This ECMWF data is published under a Creative Commons Attribution 4.0 International (CC BY 4.0).',
+              'disclaimer': 'ECMWF does not accept any liability whatsoever for any error or omission in the data, their availability, or for any loss or damage arising from their use.',
+              'modifications': 'Extracted selected grid points, converted units and rounded for JSON.',
+              'documentation': 'https://www.ecmwf.int/en/forecasts/datasets/open-data'},
 }
 LOG = logging.getLogger('runs')
 LOCAL = threading.local()
@@ -248,8 +254,11 @@ def build(model, run, hours=HOURS):
             # Keep NOMADS request load sequential; use limited parallelism on range mirrors.
             with ThreadPoolExecutor(max_workers=1 if route == NOMADS else 4) as pool:
                 previous = list(pool.map(lambda h: frame(model, route, run, h), hours[:-1]))
+            source = SOURCES[model].copy()
+            if model == 'ecmwf':
+                source['copyright'] = f'© {run.year} European Centre for Medium-Range Weather Forecasts (ECMWF)'
             return {'schema_version': 1, 'model_id': model, 'model_name': FILES[model], 'run_utc': z(run),
-                    'published_utc': z(datetime.now(UTC)), 'source': SOURCES[model], 'variable_list': list(VARIABLES),
+                    'published_utc': z(datetime.now(UTC)), 'source': source, 'variable_list': list(VARIABLES),
                     'variables': VARIABLES, 'grid': {'bbox': BOUNDS, 'resolution_degrees': 1,
                     'latitudes': LATS.tolist(), 'longitudes': LONS.tolist(), 'value_order': 'latitude-major, south to north; longitude west to east'},
                     'frames': previous + [final_frame]}
@@ -264,6 +273,8 @@ def check_snapshot(payload, model, hours=HOURS):
     run = datetime.strptime(payload['run_utc'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=UTC)
     if run != cycle_start(run) or run > datetime.now(UTC):
         raise BadData(f'invalid {model} run timestamp')
+    if model == 'ecmwf' and any(not payload.get('source', {}).get(key) for key in ('copyright', 'license', 'disclaimer', 'modifications')):
+        raise BadData('missing ECMWF usage notices')
     grid = payload['grid']
     rows = payload['frames']
     if grid.get('latitudes') != LATS.tolist() or grid.get('longitudes') != LONS.tolist() or tuple(r['forecast_hour'] for r in rows) != hours:
